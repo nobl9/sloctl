@@ -1,35 +1,55 @@
 name: Sync sloctl docs
+run-name: Sync sloctl docs for Release run ${{ inputs.source_run_id || github.event.workflow_run.id }}
 
 on:
+  # Older release tags have no publication job to dispatch this workflow.
   workflow_run:
-    workflows:
-      - Release
-    types:
-      - completed
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: Official Release workflow run ID
+        required: true
+        type: string
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
-  group: sync-sloctl-docs-${{ github.event.workflow_run.id }}
+  group: sync-sloctl-docs-${{ inputs.source_run_id || github.event.workflow_run.id }}
   cancel-in-progress: false
 
 jobs:
-  dispatch:
-    environment: sloctl-docs-dispatch
+  release:
     if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push'
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
-    # Keep the job within the GitHub App token's one-hour lifetime.
-    timeout-minutes: 55
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      sha: ${{ steps.release.outputs.sha }}
+      sync: ${{ steps.release.outputs.sync }}
     steps:
       - name: Validate official release
+        id: release
+        shell: bash
         env:
-          DOCS_REPOSITORY: ${{ vars.DOCS_AUTOMATION_REPOSITORY }}
-          SLOCTL_SHA: ${{ github.event.workflow_run.head_sha }}
-          SLOCTL_TAG: ${{ github.event.workflow_run.head_branch }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id || github.event.workflow_run.id }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          [[ "${SOURCE_RUN_ID}" =~ ^[1-9][0-9]*$ ]]
+          release="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${SOURCE_RUN_ID}")"
+          if ! jq -e '
+            .path == ".github/workflows/release.yml" and .event == "push"
+            and (.status == "in_progress" or (.status == "completed" and .conclusion == "success"))
+          ' <<< "${release}" > /dev/null; then
+            echo "Expected an active or successful official Release run." >&2
+            exit 2
+          fi
+          SLOCTL_TAG="$(jq -er .head_branch <<< "${release}")"
+          SLOCTL_SHA="$(jq -er .head_sha <<< "${release}")"
           if [[ ! "${SLOCTL_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "Invalid official sloctl release tag: ${SLOCTL_TAG}" >&2
             exit 2
@@ -38,6 +58,29 @@ jobs:
             echo "Invalid sloctl release SHA: ${SLOCTL_SHA}" >&2
             exit 2
           fi
+          echo "tag=${SLOCTL_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "sha=${SLOCTL_SHA}" >> "${GITHUB_OUTPUT}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_run" ]]; then
+            handled="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${SOURCE_RUN_ID}/jobs?filter=all&per_page=100" \
+              | jq -s 'any(.[].jobs[]; .name == "Publish command reference")')"
+            if [[ "${handled}" == "true" ]]; then
+              echo 'This Release already includes documentation publication.'
+              exit 0
+            fi
+          fi
+          echo 'sync=true' >> "${GITHUB_OUTPUT}"
+  dispatch:
+    needs: release
+    if: needs.release.outputs.sync == 'true'
+    environment: sloctl-docs-dispatch
+    runs-on: ubuntu-latest
+    # Keep the job within the GitHub App token's one-hour lifetime.
+    timeout-minutes: 55
+    steps:
+      - name: Validate documentation repository
+        env:
+          DOCS_REPOSITORY: ${{ vars.DOCS_AUTOMATION_REPOSITORY }}
+        run: |
           if [[ ! "${DOCS_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+$ ]]; then
             echo "Invalid documentation repository name: ${DOCS_REPOSITORY}" >&2
             exit 2
@@ -58,8 +101,8 @@ jobs:
         uses: ./.github/actions/sync-sloctl-docs
         with:
           docs-repository: ${{ vars.DOCS_AUTOMATION_REPOSITORY }}
-          expected-run-name: sloctl docs from release run ${{ github.event.workflow_run.id }}
-          sloctl-sha: ${{ github.event.workflow_run.head_sha }}
-          sloctl-tag: ${{ github.event.workflow_run.head_branch }}
-          source-run-id: ${{ github.event.workflow_run.id }}
+          expected-run-name: sloctl docs from release run ${{ inputs.source_run_id || github.event.workflow_run.id }}
+          sloctl-sha: ${{ needs.release.outputs.sha }}
+          sloctl-tag: ${{ needs.release.outputs.tag }}
+          source-run-id: ${{ inputs.source_run_id || github.event.workflow_run.id }}
           token: ${{ steps.app_token.outputs.token }}
