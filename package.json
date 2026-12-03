@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "devDependencies": {
-    "cspell": "10.6.0",
+    "cspell": "10.7.0",
     "markdownlint-cli": "0.50.1"
   },
   "scripts": {
