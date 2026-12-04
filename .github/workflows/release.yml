@@ -98,3 +98,74 @@ jobs:
       target: test/go/e2e-docker
     secrets:
       clientSecret: "${{ secrets.SLOCTL_CLIENT_SECRET }}"
+  publish-command-reference:
+    name: Publish command reference
+    needs: docker-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    permissions:
+      actions: write
+      checks: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Start documentation sync on main
+        id: dispatch
+        run: |
+          sync_id="$(gh api --method POST \
+            "repos/${GH_REPO}/actions/workflows/sync-sloctl-docs.yml/dispatches" \
+            -H 'X-GitHub-Api-Version: 2022-11-28' \
+            -f ref=main -F return_run_details=true \
+            -f "inputs[source_run_id]=${GITHUB_RUN_ID}" --jq '.workflow_run_id')"
+          [[ "${sync_id}" =~ ^[1-9][0-9]*$ ]]
+          echo "run_id=${sync_id}" >> "${GITHUB_OUTPUT}"
+          echo "Documentation sync: ${GITHUB_SERVER_URL}/${GH_REPO}/actions/runs/${sync_id}"
+      - name: Wait for production deployment
+        id: watch
+        env:
+          SYNC_ID: ${{ steps.dispatch.outputs.run_id }}
+        run: |
+          for attempt in 1 2 3; do
+            if gh run watch "${SYNC_ID}" --exit-status --compact --interval 15; then
+              exit 0
+            fi
+            if conclusion="$(gh run view "${SYNC_ID}" --json status,conclusion \
+                --jq 'if .status == "completed" then .conclusion else "" end')" && [[ -n "${conclusion}" ]]; then
+              [[ "${conclusion}" != "success" ]] || exit 0
+              echo "conclusion=${conclusion}" >> "${GITHUB_OUTPUT}"
+              exit 1
+            fi
+            echo "Could not confirm the result of sync run ${SYNC_ID} (attempt ${attempt}/3)."
+            sleep 2
+          done
+          exit 1
+      - name: Report publication result
+        if: ${{ !cancelled() }}
+        env:
+          RESULT: ${{ job.status }}
+          SYNC_ID: ${{ steps.dispatch.outputs.run_id }}
+          SYNC_CONCLUSION: ${{ steps.watch.outputs.conclusion }}
+        run: |
+          if [[ "${RESULT}" == "success" ]]; then
+            echo 'CLI published. Command reference deployed.' >> "${GITHUB_STEP_SUMMARY}"
+          else
+            if [[ -n "${SYNC_CONCLUSION}" ]]; then
+              message='CLI published. Command reference failed to deploy.'
+            else
+              message='CLI published. Command reference deployment could not be confirmed.'
+            fi
+            echo "::error::${message} Use Re-run failed jobs to retry publication."
+            printf '%s\n\nUse **Re-run failed jobs** to retry publication.\n' "${message}" >> "${GITHUB_STEP_SUMMARY}"
+          fi
+          if [[ -n "${SYNC_ID}" ]]; then
+            sync_url="${GITHUB_SERVER_URL}/${GH_REPO}/actions/runs/${SYNC_ID}"
+            echo "[Documentation sync](${sync_url})" >> "${GITHUB_STEP_SUMMARY}"
+            if [[ -n "${SYNC_CONCLUSION}" ]]; then
+              failed_job="$(gh api "repos/${GH_REPO}/actions/runs/${SYNC_ID}/jobs" \
+                --jq 'first(.jobs[] | select(.conclusion != null and .conclusion != "success" and .conclusion != "skipped") | .html_url) // empty')"
+              if [[ -n "${failed_job}" ]]; then
+                echo "[Failed sync job](${failed_job})" >> "${GITHUB_STEP_SUMMARY}"
+              fi
+            fi
+          fi

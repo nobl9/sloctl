@@ -15,7 +15,7 @@ inputs:
     description: Official release tag.
     required: true
   source-run-id:
-    description: Successful sloctl Release workflow run ID.
+    description: Official sloctl Release workflow run ID.
     required: true
   token:
     description: GitHub App token with Actions write permission.
