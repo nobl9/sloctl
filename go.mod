@@ -1,8 +1,6 @@
 module github.com/nobl9/sloctl
 
-go 1.26.6
-
-toolchain go1.27.4
+go 1.27.4
 
 require (
 	charm.land/bubbletea/v2 v2.2.0
