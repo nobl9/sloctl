@@ -20,6 +20,7 @@ import (
 	"github.com/nobl9/nobl9-go/manifest"
 	"github.com/nobl9/nobl9-go/manifest/v1alpha"
 	v1alphaParser "github.com/nobl9/nobl9-go/manifest/v1alpha/parser"
+	v1alphaSLO "github.com/nobl9/nobl9-go/manifest/v1alpha/slo"
 	"github.com/nobl9/nobl9-go/sdk"
 	objectsV1 "github.com/nobl9/nobl9-go/sdk/endpoints/objects/v1"
 	replayV1 "github.com/nobl9/nobl9-go/sdk/endpoints/replay/v1"
@@ -196,29 +197,18 @@ func TestReplayConfigDecodesSourceSLOIntoRunRequest(t *testing.T) {
 }
 
 func TestRunReplayPreservesConflictError(t *testing.T) {
-	apiURL, err := url.Parse("https://example.com/api")
-	require.NoError(t, err)
-	client, err := sdk.NewClient(&sdk.Config{
-		DisableOkta:  true,
-		Organization: "test-organization",
-		Project:      "target-project",
-		URL:          apiURL,
+	client := newReplaySLOTestClient(t, func(*http.Request) (*http.Response, error) {
+		recorder := httptest.NewRecorder()
+		recorder.Header().Set("Content-Type", "application/json")
+		recorder.WriteHeader(http.StatusConflict)
+		require.NoError(t, json.NewEncoder(recorder).Encode(sdk.APIErrors{
+			Errors: []sdk.APIError{{Title: "Replay already exists"}},
+		}))
+		return recorder.Result(), nil
 	})
-	require.NoError(t, err)
-	client.HTTP = &http.Client{
-		Transport: replayRoundTripper(func(*http.Request) (*http.Response, error) {
-			recorder := httptest.NewRecorder()
-			recorder.Header().Set("Content-Type", "application/json")
-			recorder.WriteHeader(http.StatusConflict)
-			require.NoError(t, json.NewEncoder(recorder).Encode(sdk.APIErrors{
-				Errors: []sdk.APIError{{Title: "Replay already exists"}},
-			}))
-			return recorder.Result(), nil
-		}),
-	}
 	replay := ReplayCmd{client: client}
 
-	err = replay.runReplay(t.Context(), ReplayConfig{
+	err := replay.runReplay(t.Context(), ReplayConfig{
 		Project: "target-project",
 		SLO:     "target-slo",
 		From:    time.Now().Add(-10 * time.Minute),
@@ -317,42 +307,30 @@ func TestRunReplaysSendsRecalculationOnlyForCompositeSLOs(t *testing.T) {
 		"regular SLO":   {spec: regularSpec, expectedType: ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			apiURL, err := url.Parse("https://example.com/api")
-			require.NoError(t, err)
-			client, err := sdk.NewClient(&sdk.Config{
-				DisableOkta:  true,
-				Organization: "test-organization",
-				Project:      "target-project",
-				URL:          apiURL,
-			})
-			require.NoError(t, err)
-
 			var runRequest map[string]any
 			var availabilityQuery url.Values
-			client.HTTP = &http.Client{
-				Transport: replayRoundTripper(func(request *http.Request) (*http.Response, error) {
-					recorder := httptest.NewRecorder()
-					recorder.Header().Set("Content-Type", "application/json")
-					switch {
-					case strings.Contains(request.URL.Path, "timemachine/availability"):
-						availabilityQuery = request.URL.Query()
-						assert.NoError(t, json.NewEncoder(recorder).Encode(
-							replayV1.ReplayAvailability{Available: true},
-						))
-					case request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/timetravel"):
-						assert.NoError(t, json.NewDecoder(request.Body).Decode(&runRequest))
-						recorder.WriteHeader(http.StatusCreated)
-					default:
-						assert.NoError(t, json.NewEncoder(recorder).Encode([]v1alpha.GenericObject{{
-							"apiVersion": manifest.VersionV1alpha,
-							"kind":       manifest.KindSLO,
-							"metadata":   map[string]any{"name": "target-slo", "project": "target-project"},
-							"spec":       test.spec,
-						}}))
-					}
-					return recorder.Result(), nil
-				}),
-			}
+			client := newReplaySLOTestClient(t, func(request *http.Request) (*http.Response, error) {
+				recorder := httptest.NewRecorder()
+				recorder.Header().Set("Content-Type", "application/json")
+				switch {
+				case strings.Contains(request.URL.Path, "timemachine/availability"):
+					availabilityQuery = request.URL.Query()
+					assert.NoError(t, json.NewEncoder(recorder).Encode(
+						replayV1.ReplayAvailability{Available: true},
+					))
+				case request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/timetravel"):
+					assert.NoError(t, json.NewDecoder(request.Body).Decode(&runRequest))
+					recorder.WriteHeader(http.StatusCreated)
+				default:
+					assert.NoError(t, json.NewEncoder(recorder).Encode([]v1alpha.GenericObject{{
+						"apiVersion": manifest.VersionV1alpha,
+						"kind":       manifest.KindSLO,
+						"metadata":   map[string]any{"name": "target-slo", "project": "target-project"},
+						"spec":       test.spec,
+					}}))
+				}
+				return recorder.Result(), nil
+			})
 
 			replay := ReplayCmd{client: client, playlistsAvailable: true}
 			cmd := &cobra.Command{}
@@ -373,6 +351,58 @@ func TestRunReplaysSendsRecalculationOnlyForCompositeSLOs(t *testing.T) {
 				assert.Equal(t, test.expectedType, replayType)
 			}
 			assert.Equal(t, test.expectedType, availabilityQuery.Get("type"))
+		})
+	}
+}
+
+func TestReplayUnavailabilityReasonExplanation(t *testing.T) {
+	metricSource := v1alphaSLO.MetricSourceSpec{Name: "cw", Project: "monitoring", Kind: manifest.KindDirect}
+	for name, test := range map[string]struct {
+		availability replayV1.ReplayAvailability
+		explanation  string
+	}{
+		"open failover period": {
+			availability: replayV1.ReplayAvailability{
+				Reason: replayV1.ReplayAvailabilityReasonFailoverPeriodOverlap,
+				Failover: &replayV1.ReplayFailover{
+					MetricSource: metricSource,
+					From:         v1alpha.FailoverTarget{Region: "us-west-2"},
+					To:           v1alpha.FailoverTarget{Region: "us-east-2"},
+					PeriodStart:  time.Date(2026, 11, 25, 8, 46, 50, 0, time.UTC),
+				},
+			},
+			explanation: "Replay is unavailable while the 'cw' Direct in 'monitoring' Project is in failover" +
+				" from us-west-2 to us-east-2 since 2026-11-25T08:46:50Z." +
+				" Send a recovery event for 'cw', then choose a start time at least 5 minutes after it," +
+				" because sloctl starts the Replay 5 minutes before the start time you give.",
+		},
+		"closed failover period": {
+			availability: replayV1.ReplayAvailability{
+				Reason: replayV1.ReplayAvailabilityReasonFailoverPeriodOverlap,
+				Failover: &replayV1.ReplayFailover{
+					MetricSource: metricSource,
+					From:         v1alpha.FailoverTarget{Region: "us-west-2"},
+					To:           v1alpha.FailoverTarget{Region: "us-east-2"},
+					PeriodStart:  time.Date(2026, 11, 25, 8, 46, 50, 0, time.UTC),
+					PeriodEnd:    new(time.Date(2026, 11, 25, 8, 57, 33, 0, time.UTC)),
+				},
+			},
+			explanation: "Replay is unavailable for this time range: the 'cw' Direct in 'monitoring' Project" +
+				" was in failover from us-west-2 to us-east-2 between 2026-11-25T08:46:50Z and 2026-11-25T08:57:33Z." +
+				" Choose a start time of 2026-11-25T09:02:33Z or later," +
+				" because sloctl starts the Replay 5 minutes before the start time you give.",
+		},
+		"reason code without the failover details": {
+			availability: replayV1.ReplayAvailability{Reason: replayV1.ReplayAvailabilityReasonFailoverPeriodOverlap},
+			explanation:  "failover_period_overlap",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			replay := ReplayCmd{}
+
+			explanation := replay.replayUnavailabilityReasonExplanation(test.availability, ReplayConfig{}, 0, 0, time.Now())
+
+			assert.Equal(t, test.explanation, explanation)
 		})
 	}
 }
