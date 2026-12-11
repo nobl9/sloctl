@@ -356,7 +356,7 @@ func TestRunReplaysSendsRecalculationOnlyForCompositeSLOs(t *testing.T) {
 }
 
 func TestReplayUnavailabilityReasonExplanation(t *testing.T) {
-	replayConfig := ReplayConfig{metricSource: v1alphaSLO.MetricSourceSpec{Name: "cw", Project: "monitoring"}}
+	metricSource := v1alphaSLO.MetricSourceSpec{Name: "cw", Project: "monitoring", Kind: manifest.KindDirect}
 	for name, test := range map[string]struct {
 		availability replayV1.ReplayAvailability
 		explanation  string
@@ -365,45 +365,42 @@ func TestReplayUnavailabilityReasonExplanation(t *testing.T) {
 			availability: replayV1.ReplayAvailability{
 				Reason: replayV1.ReplayAvailabilityReasonFailoverPeriodOverlap,
 				Failover: &replayV1.ReplayFailover{
-					From:        v1alpha.FailoverTarget{Region: "us-west-2"},
-					To:          v1alpha.FailoverTarget{Region: "us-east-2"},
-					PeriodStart: time.Date(2026, 11, 25, 8, 46, 50, 0, time.UTC),
+					MetricSource: metricSource,
+					From:         v1alpha.FailoverTarget{Region: "us-west-2"},
+					To:           v1alpha.FailoverTarget{Region: "us-east-2"},
+					PeriodStart:  time.Date(2026, 11, 25, 8, 46, 50, 0, time.UTC),
 				},
 			},
-			explanation: "'cw' Data Source in 'monitoring' Project is in failover (us-west-2 to us-east-2)" +
-				" since 2026-11-25T08:46:50Z." +
-				" Send a recovery event first, then choose a start time at least 5 minutes after it," +
+			explanation: "Replay is unavailable while the 'cw' Direct in 'monitoring' Project is in failover" +
+				" from us-west-2 to us-east-2 since 2026-11-25T08:46:50Z." +
+				" Send a recovery event for 'cw', then choose a start time at least 5 minutes after it," +
 				" because sloctl starts the Replay 5 minutes before the start time you give.",
 		},
 		"closed failover period": {
 			availability: replayV1.ReplayAvailability{
 				Reason: replayV1.ReplayAvailabilityReasonFailoverPeriodOverlap,
 				Failover: &replayV1.ReplayFailover{
-					From:        v1alpha.FailoverTarget{Region: "us-west-2"},
-					To:          v1alpha.FailoverTarget{Region: "us-east-2"},
-					PeriodStart: time.Date(2026, 11, 25, 8, 46, 50, 0, time.UTC),
-					PeriodEnd:   new(time.Date(2026, 11, 25, 8, 57, 33, 0, time.UTC)),
+					MetricSource: metricSource,
+					From:         v1alpha.FailoverTarget{Region: "us-west-2"},
+					To:           v1alpha.FailoverTarget{Region: "us-east-2"},
+					PeriodStart:  time.Date(2026, 11, 25, 8, 46, 50, 0, time.UTC),
+					PeriodEnd:    new(time.Date(2026, 11, 25, 8, 57, 33, 0, time.UTC)),
 				},
 			},
-			explanation: "'cw' Data Source in 'monitoring' Project was in failover" +
-				" from 2026-11-25T08:46:50Z to 2026-11-25T08:57:33Z." +
+			explanation: "Replay is unavailable for this time range: the 'cw' Direct in 'monitoring' Project" +
+				" was in failover from us-west-2 to us-east-2 between 2026-11-25T08:46:50Z and 2026-11-25T08:57:33Z." +
 				" Choose a start time of 2026-11-25T09:02:33Z or later," +
 				" because sloctl starts the Replay 5 minutes before the start time you give.",
 		},
-		"failover period overlap without the failover details": {
+		"reason code without the failover details": {
 			availability: replayV1.ReplayAvailability{Reason: replayV1.ReplayAvailabilityReasonFailoverPeriodOverlap},
-			explanation: "The Replay window overlaps a failover period of 'cw' Data Source in 'monitoring' Project." +
-				" Choose a start time after the failover ended.",
-		},
-		"unknown reason": {
-			availability: replayV1.ReplayAvailability{Reason: "future_reason"},
-			explanation:  "future_reason",
+			explanation:  "failover_period_overlap",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			replay := ReplayCmd{}
 
-			explanation := replay.replayUnavailabilityReasonExplanation(test.availability, replayConfig, 0, 0, time.Now())
+			explanation := replay.replayUnavailabilityReasonExplanation(test.availability, ReplayConfig{}, 0, 0, time.Now())
 
 			assert.Equal(t, test.explanation, explanation)
 		})
