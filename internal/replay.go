@@ -619,49 +619,33 @@ func (r *ReplayCmd) replayUnavailabilityReasonExplanation(
 		return "Replay isn't available for this composite SLO. Replay supports composite SLOs v2 only." +
 			" If this is a composite SLO v2, contact Nobl9 support."
 	case replayV1.ReplayAvailabilityReasonFailoverPeriodOverlap:
-		return failoverExplanation(availability)
+		return failoverExplanation(replay, availability.Failover)
 	default:
-		return serverExplanation(availability)
+		return reason.String()
 	}
 }
 
-func serverExplanation(availability replayV1.ReplayAvailability) string {
-	if availability.Message != "" {
-		return availability.Message
-	}
-	return availability.Reason.String()
-}
-
-// Next steps that end the server message of a failover overlap. They do not count the start offset of sloctl.
-const (
-	serverFailoverNextStep     = "Choose a start time after the failover ended."
-	serverOpenFailoverNextStep = "Send a recovery event first, then choose a start time after it."
-)
-
-// failoverExplanation replaces the next step of the server message with one that counts [startOffsetMinutes]:
-// sloctl starts the Replay window that much before the start time the user gives, so a start time right after
-// the failover still overlaps it. If the server message ends with another sentence, it adds the next step instead.
-func failoverExplanation(availability replayV1.ReplayAvailability) string {
-	explanation := serverExplanation(availability)
-	failover := availability.Failover
+// failoverExplanation counts [startOffsetMinutes] in the next step: sloctl starts the Replay window that much
+// before the start time the user gives, so a start time right after the failover still overlaps it.
+// The regions are named only for an open period, because the config can change after a recovery.
+func failoverExplanation(replay ReplayConfig, failover *replayV1.ReplayFailover) string {
+	source := fmt.Sprintf("'%s' Data Source in '%s' Project", replay.metricSource.Name, replay.metricSource.Project)
 	if failover == nil {
-		return explanation
+		return fmt.Sprintf("The Replay window overlaps a failover period of %s."+
+			" Choose a start time after the failover ended.", source)
 	}
-	serverNextStep := serverOpenFailoverNextStep
-	nextStep := fmt.Sprintf("Send a recovery event first, then choose a start time at least %d minutes after it,"+
-		" because sloctl starts the Replay %d minutes before the start time you give.",
-		startOffsetMinutes, startOffsetMinutes)
-	if failover.PeriodEnd != nil {
-		serverNextStep = serverFailoverNextStep
-		nextStep = fmt.Sprintf("Choose a start time of %s or later,"+
+	periodStart := failover.PeriodStart.UTC().Format(flags.TimeLayout)
+	if failover.PeriodEnd == nil {
+		return fmt.Sprintf("%s is in failover (%s to %s) since %s."+
+			" Send a recovery event first, then choose a start time at least %d minutes after it,"+
 			" because sloctl starts the Replay %d minutes before the start time you give.",
-			failover.PeriodEnd.Add(startOffsetMinutes*time.Minute).UTC().Format(flags.TimeLayout),
-			startOffsetMinutes)
+			source, failover.From.Region, failover.To.Region, periodStart, startOffsetMinutes, startOffsetMinutes)
 	}
-	if message, found := strings.CutSuffix(explanation, serverNextStep); found {
-		return message + nextStep
-	}
-	return explanation + " " + nextStep
+	return fmt.Sprintf("%s was in failover from %s to %s."+
+		" Choose a start time of %s or later,"+
+		" because sloctl starts the Replay %d minutes before the start time you give.",
+		source, periodStart, failover.PeriodEnd.UTC().Format(flags.TimeLayout),
+		failover.PeriodEnd.Add(startOffsetMinutes*time.Minute).UTC().Format(flags.TimeLayout), startOffsetMinutes)
 }
 
 func (r *ReplayCmd) printSummary(cmd *cobra.Command, replays []ReplayConfig, failedIndexes []int) {

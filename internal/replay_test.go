@@ -20,6 +20,7 @@ import (
 	"github.com/nobl9/nobl9-go/manifest"
 	"github.com/nobl9/nobl9-go/manifest/v1alpha"
 	v1alphaParser "github.com/nobl9/nobl9-go/manifest/v1alpha/parser"
+	v1alphaSLO "github.com/nobl9/nobl9-go/manifest/v1alpha/slo"
 	"github.com/nobl9/nobl9-go/sdk"
 	objectsV1 "github.com/nobl9/nobl9-go/sdk/endpoints/objects/v1"
 	replayV1 "github.com/nobl9/nobl9-go/sdk/endpoints/replay/v1"
@@ -355,64 +356,54 @@ func TestRunReplaysSendsRecalculationOnlyForCompositeSLOs(t *testing.T) {
 }
 
 func TestReplayUnavailabilityReasonExplanation(t *testing.T) {
+	replayConfig := ReplayConfig{metricSource: v1alphaSLO.MetricSourceSpec{Name: "cw", Project: "monitoring"}}
 	for name, test := range map[string]struct {
 		availability replayV1.ReplayAvailability
 		explanation  string
 	}{
-		"server message": {
-			availability: replayV1.ReplayAvailability{
-				Reason:  replayV1.ReplayAvailabilityReasonFailoverPeriodOverlap,
-				Message: "Replay is unavailable for this time range.",
-			},
-			explanation: "Replay is unavailable for this time range.",
-		},
 		"open failover period": {
 			availability: replayV1.ReplayAvailability{
 				Reason: replayV1.ReplayAvailabilityReasonFailoverPeriodOverlap,
-				Message: "Replay is unavailable: the data source is in failover." +
-					" Send a recovery event first, then choose a start time after it.",
-				Failover: &replayV1.ReplayFailover{PeriodStart: time.Date(2026, 11, 25, 8, 46, 50, 0, time.UTC)},
+				Failover: &replayV1.ReplayFailover{
+					From:        v1alpha.FailoverTarget{Region: "us-west-2"},
+					To:          v1alpha.FailoverTarget{Region: "us-east-2"},
+					PeriodStart: time.Date(2026, 11, 25, 8, 46, 50, 0, time.UTC),
+				},
 			},
-			explanation: "Replay is unavailable: the data source is in failover." +
+			explanation: "'cw' Data Source in 'monitoring' Project is in failover (us-west-2 to us-east-2)" +
+				" since 2026-11-25T08:46:50Z." +
 				" Send a recovery event first, then choose a start time at least 5 minutes after it," +
 				" because sloctl starts the Replay 5 minutes before the start time you give.",
 		},
 		"closed failover period": {
 			availability: replayV1.ReplayAvailability{
 				Reason: replayV1.ReplayAvailabilityReasonFailoverPeriodOverlap,
-				Message: "Replay is unavailable: the data source was in failover." +
-					" Choose a start time after the failover ended.",
 				Failover: &replayV1.ReplayFailover{
+					From:        v1alpha.FailoverTarget{Region: "us-west-2"},
+					To:          v1alpha.FailoverTarget{Region: "us-east-2"},
 					PeriodStart: time.Date(2026, 11, 25, 8, 46, 50, 0, time.UTC),
 					PeriodEnd:   new(time.Date(2026, 11, 25, 8, 57, 33, 0, time.UTC)),
 				},
 			},
-			explanation: "Replay is unavailable: the data source was in failover." +
+			explanation: "'cw' Data Source in 'monitoring' Project was in failover" +
+				" from 2026-11-25T08:46:50Z to 2026-11-25T08:57:33Z." +
 				" Choose a start time of 2026-11-25T09:02:33Z or later," +
 				" because sloctl starts the Replay 5 minutes before the start time you give.",
 		},
-		"closed failover period with another server message": {
-			availability: replayV1.ReplayAvailability{
-				Reason:  replayV1.ReplayAvailabilityReasonFailoverPeriodOverlap,
-				Message: "Replay is unavailable: the data source was in failover.",
-				Failover: &replayV1.ReplayFailover{
-					PeriodStart: time.Date(2026, 11, 25, 8, 46, 50, 0, time.UTC),
-					PeriodEnd:   new(time.Date(2026, 11, 25, 8, 57, 33, 0, time.UTC)),
-				},
-			},
-			explanation: "Replay is unavailable: the data source was in failover." +
-				" Choose a start time of 2026-11-25T09:02:33Z or later," +
-				" because sloctl starts the Replay 5 minutes before the start time you give.",
-		},
-		"reason code without a server message": {
+		"failover period overlap without the failover details": {
 			availability: replayV1.ReplayAvailability{Reason: replayV1.ReplayAvailabilityReasonFailoverPeriodOverlap},
-			explanation:  "failover_period_overlap",
+			explanation: "The Replay window overlaps a failover period of 'cw' Data Source in 'monitoring' Project." +
+				" Choose a start time after the failover ended.",
+		},
+		"unknown reason": {
+			availability: replayV1.ReplayAvailability{Reason: "future_reason"},
+			explanation:  "future_reason",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			replay := ReplayCmd{}
 
-			explanation := replay.replayUnavailabilityReasonExplanation(test.availability, ReplayConfig{}, 0, 0, time.Now())
+			explanation := replay.replayUnavailabilityReasonExplanation(test.availability, replayConfig, 0, 0, time.Now())
 
 			assert.Equal(t, test.explanation, explanation)
 		})
