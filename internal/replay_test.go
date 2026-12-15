@@ -388,7 +388,7 @@ func TestReplayUnavailabilityReasonExplanation(t *testing.T) {
 				},
 			},
 			explanation: "Replay is unavailable for this time range: the 'cw' Direct in 'monitoring' Project" +
-				" was in failover from us-west-2 to us-east-2 between 2026-11-25T08:46:50Z and 2026-11-25T08:57:33Z." +
+				" was in failover between 2026-11-25T08:46:50Z and 2026-11-25T08:57:33Z." +
 				" Choose a start time of 2026-11-25T09:02:33Z or later," +
 				" because sloctl starts the Replay 5 minutes before the start time you give.",
 		},
