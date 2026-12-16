@@ -26,12 +26,14 @@ shortcomings.
 
 ## Command reference synchronization
 
-The [Sync sloctl docs](../.github/workflows/sync-sloctl-docs.yml) workflow
-runs after each successful official `Release` run.
-It updates the published command reference.
-Release candidates do not trigger synchronization.
+The [Release workflow](../.github/workflows/release.yml) has a final
+**Publish command reference** job for official releases.
+After both container images pass their tests, the job starts
+[Sync sloctl docs](../.github/workflows/sync-sloctl-docs.yml) on `main`
+and waits for production deployment.
 
-The workflow uses a short-lived GitHub App token to dispatch the documentation workflow.
+The sync workflow uses a short-lived GitHub App token
+to dispatch the documentation workflow.
 It passes the release tag, commit SHA, and release run ID.
 The documentation workflow verifies the release
 and reads the command-reference JSON from that exact commit.
@@ -39,15 +41,17 @@ It renders the MDX and opens a pull request against `production`.
 After the required checks pass, it squash-merges the update.
 It then waits for the production deployment of that merge commit.
 
-Synchronization succeeds only after the documentation workflow finishes successfully,
-including deployment.
-A failure in the update or deployment fails synchronization
-without changing the completed CLI release.
+If publication fails, the Release run fails.
+The binaries and container images are already published.
+Open **Publish command reference** for the sync logs.
+Choose **Re-run failed jobs** in the Release run to retry publication.
+Older tags without this job start **Sync sloctl docs** after Release succeeds.
+Retry that sync run if publication fails.
 
 The [synchronization script](../.github/actions/sync-sloctl-docs/sync-sloctl-docs.sh)
 allows up to three attempts for each GitHub API read and for monitoring.
 The job has a 55-minute timeout to stay within the App token's lifetime.
-A rerun of `Sync sloctl docs` uses the release run ID to find the previous attempt:
+A retry uses the original Release run ID to find the documentation run:
 
 - If the documentation run succeeded, synchronization finishes without another update.
 - If the documentation run is active, synchronization resumes monitoring it.

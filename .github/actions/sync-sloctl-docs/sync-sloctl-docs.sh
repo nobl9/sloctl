@@ -23,6 +23,7 @@ list_matching_run() {
   read_with_retry run list \
     --repo "${GITHUB_REPOSITORY_OWNER}/${DOCS_REPOSITORY}" \
     --workflow update-sloctl-command-reference.yml \
+    --branch production \
     --event workflow_dispatch \
     --limit 100 \
     --json conclusion,databaseId,displayTitle,status \
@@ -92,6 +93,7 @@ if [[ -z "${downstream_run_id}" ]]; then
   fi
 fi
 
+echo "Monitoring documentation workflow run ${downstream_run_id}."
 watch_deadline=$((SECONDS + 45 * 60))
 for watch_attempt in {1..3}; do
   watch_exit=124
@@ -101,14 +103,14 @@ for watch_attempt in {1..3}; do
     timeout "${remaining}s" gh run watch "${downstream_run_id}" \
       --repo "${GITHUB_REPOSITORY_OWNER}/${DOCS_REPOSITORY}" \
       --exit-status \
-      --interval 10 || watch_exit=$?
+      --interval 10 > /dev/null || watch_exit=$?
   fi
   if ((watch_exit == 0)); then
     exit 0
   fi
 
   if ! run_result="$(view_run "${downstream_run_id}")"; then
-    echo "Could not determine the state of documentation workflow run ${downstream_run_id}. Rerun Sync sloctl docs to resume monitoring." >&2
+    echo "Could not determine the state of documentation workflow run ${downstream_run_id}. Rerun the failed job to resume monitoring." >&2
     exit 1
   fi
   IFS=$'\t' read -r run_status run_conclusion <<< "${run_result}"
@@ -124,7 +126,7 @@ for watch_attempt in {1..3}; do
     break
   fi
   if ((watch_attempt == 3)); then
-    echo "Monitoring failed after three attempts (exit ${watch_exit}). Rerun Sync sloctl docs to resume run ${downstream_run_id}." >&2
+    echo "Monitoring failed after three attempts (exit ${watch_exit}). Rerun the failed job to resume run ${downstream_run_id}." >&2
     exit 1
   fi
   echo "Monitoring stopped with exit ${watch_exit}. Retrying run ${downstream_run_id} (attempt $((watch_attempt + 1))/3)." >&2
