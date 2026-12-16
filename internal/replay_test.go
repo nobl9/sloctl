@@ -371,10 +371,10 @@ func TestReplayUnavailabilityReasonExplanation(t *testing.T) {
 					PeriodStart:  time.Date(2026, 11, 25, 8, 46, 50, 0, time.UTC),
 				},
 			},
-			explanation: "Replay is unavailable while the 'cw' Direct in 'monitoring' Project is in failover" +
+			explanation: "Replay is unavailable while the 'cw' Direct in 'monitoring' project is in failover" +
 				" from us-west-2 to us-east-2 since 2026-11-25T08:46:50Z." +
 				" Send a recovery event for 'cw', then choose a start time at least 5 minutes after it," +
-				" because sloctl starts the Replay 5 minutes before the start time you give.",
+				" because sloctl requests 5 extra minutes of data before the start time you give.",
 		},
 		"closed failover period": {
 			availability: replayV1.ReplayAvailability{
@@ -387,10 +387,10 @@ func TestReplayUnavailabilityReasonExplanation(t *testing.T) {
 					PeriodEnd:    new(time.Date(2026, 11, 25, 8, 57, 33, 0, time.UTC)),
 				},
 			},
-			explanation: "Replay is unavailable for this time range: the 'cw' Direct in 'monitoring' Project" +
+			explanation: "Replay is unavailable for this time range: the 'cw' Direct in 'monitoring' project" +
 				" was in failover between 2026-11-25T08:46:50Z and 2026-11-25T08:57:33Z." +
 				" Choose a start time of 2026-11-25T09:02:33Z or later," +
-				" because sloctl starts the Replay 5 minutes before the start time you give.",
+				" because sloctl requests 5 extra minutes of data before the start time you give.",
 		},
 		"reason code without the failover details": {
 			availability: replayV1.ReplayAvailability{Reason: replayV1.ReplayAvailabilityReasonFailoverPeriodOverlap},
