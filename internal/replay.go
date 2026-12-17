@@ -449,7 +449,7 @@ func (r *ReplayCmd) checkReplayAvailability(ctx context.Context, replays []Repla
 			defer mu.Unlock()
 			notAvailable = append(notAvailable, fmt.Sprintf("['%s' SLO in '%s' Project] %s",
 				replay.SLO, replay.Project, r.replayUnavailabilityReasonExplanation(
-					av.Reason,
+					av,
 					replay,
 					time.Duration(expectedDuration)*time.Minute,
 					time.Duration(offset)*time.Minute,
@@ -581,11 +581,12 @@ func (r *ReplayCmd) doRequest(
 }
 
 func (r *ReplayCmd) replayUnavailabilityReasonExplanation(
-	reason replayV1.ReplayAvailabilityReason,
+	availability replayV1.ReplayAvailability,
 	replay ReplayConfig,
 	expectedDuration, replayOffset time.Duration,
 	timeNow time.Time,
 ) string {
+	reason := availability.Reason
 	switch reason {
 	case replayV1.ReplayAvailabilityReasonIntegrationDoesNotSupportReplay:
 		return fmt.Sprintf("%s Data Source does not support Replay yet", replay.metricSource.Kind)
@@ -617,6 +618,30 @@ func (r *ReplayCmd) replayUnavailabilityReasonExplanation(
 	case replayV1.ReplayAvailabilityReasonCompositeSloNotSupported:
 		return "Replay isn't available for this composite SLO. Replay supports composite SLOs v2 only." +
 			" If this is a composite SLO v2, contact Nobl9 support."
+	case replayV1.ReplayAvailabilityReasonFailoverPeriodOverlap:
+		failover := availability.Failover
+		if failover == nil {
+			return reason.String()
+		}
+		source := failover.MetricSource
+		dataSource := fmt.Sprintf("the '%s' %s in '%s' project", source.Name, source.Kind, source.Project)
+		periodStart := failover.PeriodStart.UTC().Format(flags.TimeLayout)
+		// sloctl requests [startOffsetMinutes] extra minutes of data before the start time the user gives,
+		// so a start time right after the failover still overlaps it.
+		if failover.PeriodEnd == nil {
+			return fmt.Sprintf("Replay is unavailable while %s is in failover from %s to %s since %s."+
+				" Send a recovery event for '%s', then choose a start time at least %d minutes after it,"+
+				" because sloctl requests %d extra minutes of data before the start time you give.",
+				dataSource, failover.From.Region, failover.To.Region, periodStart,
+				source.Name, startOffsetMinutes, startOffsetMinutes)
+		}
+		// A closed period has no regions: the data source config can change after the recovery.
+		periodEnd := failover.PeriodEnd.UTC().Format(flags.TimeLayout)
+		return fmt.Sprintf("Replay is unavailable for this time range: %s was in failover between %s and %s."+
+			" Choose a start time of %s or later,"+
+			" because sloctl requests %d extra minutes of data before the start time you give.",
+			dataSource, periodStart, periodEnd,
+			failover.PeriodEnd.Add(startOffsetMinutes*time.Minute).UTC().Format(flags.TimeLayout), startOffsetMinutes)
 	default:
 		return reason.String()
 	}
