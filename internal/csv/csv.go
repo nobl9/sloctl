@@ -2,12 +2,11 @@
 package csv
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
-
-	"github.com/nobl9/sloctl/internal/collections"
 )
 
 const (
@@ -61,21 +60,13 @@ func NewCSVRoot(
 
 // Marshal marshals the object into JSON then converts JSON to CSV then returns the CSV.
 func Marshal(input interface{}, fieldSeparator, recordSeparator string) ([]byte, error) {
-	type jsonRawOutput = map[string]interface{}
-	var outputItemsRaw []jsonRawOutput
-
 	jsonRawInput, err := json.Marshal(input)
 	if err != nil {
 		return nil, err
 	}
 
-	// Check if json is array, if not convert to array because unmarshal requires array
-	if jsonRawInput[0] != '[' {
-		jsonRawInput = append([]byte{'['}, jsonRawInput...)
-		jsonRawInput = append(jsonRawInput, ']')
-	}
-
-	if err = json.Unmarshal(jsonRawInput, &outputItemsRaw); err != nil {
+	outputItemsRaw, err := decodeOrderedItems(jsonRawInput)
+	if err != nil {
 		return nil, err
 	}
 
@@ -142,6 +133,16 @@ func (node *Node) ExpandTail() error {
 				return err
 			}
 		}
+	case *orderedObject:
+		for _, childHead := range nodeTail.keys {
+			childTail := nodeTail.values[childHead]
+			newHeadFull := generateFullHeader(node.headFull, headerConjunction, childHead)
+			newNode := NewCSVNode(node.root, node, childHead, newHeadFull, childTail)
+			node.children = append(node.children, &newNode)
+			if err := newNode.ExpandTail(); err != nil {
+				return err
+			}
+		}
 	case map[string]interface{}:
 		for childHead, childTail := range nodeTail {
 			newHeadFull := generateFullHeader(node.headFull, headerConjunction, childHead)
@@ -199,7 +200,15 @@ func getUniqueHeaders(nodes []*Node) ([]string, error) {
 		}
 		headersList = append(headersList, nodeHeaders...)
 	}
-	headersSet := collections.RemoveDuplicates(headersList)
+	seen := make(map[string]struct{}, len(headersList))
+	headersSet := make([]string, 0, len(headersList))
+	for _, h := range headersList {
+		if _, ok := seen[h]; ok {
+			continue
+		}
+		seen[h] = struct{}{}
+		headersSet = append(headersSet, h)
+	}
 	return headersSet, nil
 }
 
@@ -220,4 +229,80 @@ func escapeCSVInjectionSigns(input string) string {
 		return fmt.Sprintf("'%s", input)
 	}
 	return input
+}
+
+// orderedObject keeps the keys of a JSON object in the order they appear in the
+// JSON document, which follows the field order of the encoded Go structs.
+type orderedObject struct {
+	keys   []string
+	values map[string]interface{}
+}
+
+// decodeOrderedItems decodes a JSON document into a slice of items, keeping
+// object key order. A non-array document is treated as a single-item slice.
+func decodeOrderedItems(data []byte) ([]interface{}, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	v, err := decodeOrderedValue(dec)
+	if err != nil {
+		return nil, err
+	}
+	if arr, ok := v.([]interface{}); ok {
+		return arr, nil
+	}
+	return []interface{}{v}, nil
+}
+
+func decodeOrderedValue(dec *json.Decoder) (interface{}, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	return decodeOrderedFromToken(dec, tok)
+}
+
+func decodeOrderedFromToken(dec *json.Decoder, tok json.Token) (interface{}, error) {
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return tok, nil
+	}
+	switch delim {
+	case '{':
+		obj := &orderedObject{values: make(map[string]interface{})}
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			key, ok := keyTok.(string)
+			if !ok {
+				return nil, fmt.Errorf("unexpected JSON object key: %v", keyTok)
+			}
+			val, err := decodeOrderedValue(dec)
+			if err != nil {
+				return nil, err
+			}
+			if _, exists := obj.values[key]; !exists {
+				obj.keys = append(obj.keys, key)
+			}
+			obj.values[key] = val
+		}
+		if _, err := dec.Token(); err != nil { // closing brace
+			return nil, err
+		}
+		return obj, nil
+	case '[':
+		arr := []interface{}{}
+		for dec.More() {
+			val, err := decodeOrderedValue(dec)
+			if err != nil {
+				return nil, err
+			}
+			arr = append(arr, val)
+		}
+		if _, err := dec.Token(); err != nil { // closing bracket
+			return nil, err
+		}
+		return arr, nil
+	}
+	return nil, fmt.Errorf("unexpected JSON delimiter: %v", delim)
 }
