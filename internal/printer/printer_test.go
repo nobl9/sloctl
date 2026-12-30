@@ -91,28 +91,28 @@ age: 30
 		"CSV": {
 			config: Config{OutputFormat: CSVFormat},
 			v:      testStruct{Name: "foo", Age: 30},
-			expected: `age,name
-30,"foo"
+			expected: `name,age
+"foo",30
 `,
 		},
 		"CSV list": {
 			config: Config{OutputFormat: CSVFormat},
 			v:      []testStruct{{Name: "foo", Age: 30}, {Name: "bar", Age: 40}},
-			expected: `age,name
-30,"foo"
-40,"bar"
+			expected: `name,age
+"foo",30
+"bar",40
 `,
 		},
 		"CSV - custom record separator": {
 			config:   Config{OutputFormat: CSVFormat, CSVRecordSeparator: "|"},
 			v:        []testStruct{{Name: "foo", Age: 30}, {Name: "bar", Age: 40}},
-			expected: `age,name|30,"foo"|40,"bar"|`,
+			expected: `name,age|"foo",30|"bar",40|`,
 		},
 		"CSV - custom field separator": {
 			config: Config{OutputFormat: CSVFormat, CSVFieldSeparator: "|"},
 			v:      testStruct{Name: "foo", Age: 30},
-			expected: `age|name
-30|"foo"
+			expected: `name|age
+"foo"|30
 `,
 		},
 		"invalid format": {

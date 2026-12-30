@@ -1,2 +1,2 @@
-full.clientId,full.clientSecret,full.disableOkta,full.oktaAuthServer,full.oktaOrgUrl,full.project,full.timeout,full.url,minimal.clientId,minimal.clientSecret
-"full_client_id","fu***et",true,"auseg9kiegWKEtJZC416","https://accounts.nobl9.com","default",6e+10,"https://apps.nobl9.com/api","minimal_client_id","mi***et"
+full.clientId,full.clientSecret,full.project,full.url,full.oktaOrgUrl,full.oktaAuthServer,full.disableOkta,full.timeout,minimal.clientId,minimal.clientSecret
+"full_client_id","fu***et","default","https://apps.nobl9.com/api","https://accounts.nobl9.com","auseg9kiegWKEtJZC416",true,6e+10,"minimal_client_id","mi***et"
